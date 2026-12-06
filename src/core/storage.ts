@@ -11,6 +11,7 @@
  */
 
 import { NetDefinition, RunState } from './engine';
+import { JobSimState } from './jobs';
 
 export interface ExperimentRecord {
   /** 与 NetDefinition.id 相同，主键 */
@@ -20,6 +21,8 @@ export interface ExperimentRecord {
   /** 编辑中的图定义草稿；仅在下一次“开始新实验”时生效，不回改已保存运行 */
   draftDef?: NetDefinition;
   run: RunState;
+  /** 有时长作业队列的完整调度快照（代号/计数器/剩余时刻均可恢复） */
+  job?: JobSimState;
   createdAt: number;
   updatedAt: number;
 }

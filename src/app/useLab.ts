@@ -12,6 +12,13 @@ import {
   isNonNegInt,
   isPosInt,
 } from '../core/engine';
+import {
+  EnqueueJobInput,
+  JobScheduler,
+  JobSimState,
+  StepResult,
+  validateJobInput,
+} from '../core/jobs';
 import { ExperimentRecord, experimentStore } from '../core/storage';
 import { defaultNet } from '../core/examples';
 
@@ -52,6 +59,16 @@ export function useLab() {
 
   const engine = useMemo(() => new NetEngine(committed), [committed]);
 
+  /* ---------------- 有时长作业队列（早保协议，独立整数事件钟） ---------------- */
+  const jobRef = useRef<JobScheduler | null>(null);
+  if (jobRef.current === null) {
+    jobRef.current = new JobScheduler(committed);
+  }
+  const [jobSnap, setJobSnap] = useState<JobSimState>(() => jobRef.current!.snapshot());
+  const syncJobs = useCallback(() => {
+    setJobSnap(jobRef.current!.snapshot());
+  }, []);
+
   /* ---------------- 启动时从 IndexedDB 恢复 ---------------- */
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +79,10 @@ export function useLab() {
         setCommitted(rec.def);
         setDraft(rec.draftDef ?? clone(rec.def));
         setRun(rec.run);
+        // 恢复作业队列快照：事件代号/作业号/标记代号计数器与剩余时刻一并延续
+        const restored = JobScheduler.restore(rec.def, rec.job);
+        jobRef.current = restored;
+        setJobSnap(restored.snapshot());
       })
       .catch((e) => console.error('加载实验失败', e))
       .finally(() => !cancelled && setLoaded(true));
@@ -82,6 +103,7 @@ export function useLab() {
         def: committed,
         draftDef: draft,
         run,
+        job: jobSnap,
         createdAt: now,
         updatedAt: now,
       };
@@ -96,7 +118,7 @@ export function useLab() {
     return () => {
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
     };
-  }, [committed, draft, run, loaded]);
+  }, [committed, draft, run, loaded, jobSnap]);
 
   /* ---------------- 图编辑（只改草稿，稳定身份不变） ---------------- */
 
@@ -201,7 +223,8 @@ export function useLab() {
     setSelection(null);
   }, [selection, mutateDraft]);
 
-  const loadExample = useCallback((def: NetDefinition) => {
+  /** 载入内置示例；seed 为该示例预置的作业队列（如 A5/B1 经典场景），入队后不自动推进 */
+  const loadExample = useCallback((def: NetDefinition, seed?: EnqueueJobInput[]) => {
     const fresh = clone(def);
     setCommitted(fresh);
     setDraft(clone(fresh));
@@ -210,6 +233,10 @@ export function useLab() {
     setStepVector({});
     setLastFailure(null);
     setLastTouched([]);
+    const js = new JobScheduler(fresh);
+    if (seed) for (const spec of seed) js.enqueue(spec);
+    jobRef.current = js;
+    setJobSnap(js.snapshot());
   }, []);
 
   /** 把草稿发布为下一次新实验定义（编辑图只在此刻影响运行） */
@@ -233,6 +260,10 @@ export function useLab() {
     setStepVector({});
     setLastFailure(null);
     setLastTouched([]);
+    // 发布新定义同时重置时长作业队列（旧队列绑定旧图身份）
+    const js = new JobScheduler(fresh);
+    jobRef.current = js;
+    setJobSnap(js.snapshot());
     return { ok: true as const };
   }, [draft]);
 
@@ -309,7 +340,55 @@ export function useLab() {
     setSelection(null);
     setStepVector({});
     setLastFailure(null);
+    const js = new JobScheduler(fresh);
+    jobRef.current = js;
+    setJobSnap(js.snapshot());
   }, []);
+
+  /* ---------------- 时长作业队列操作（全部走整数事件核心） ---------------- */
+
+  /** 入队；合法后推进一次事件刻，使入队时刻为当前钟点的作业立即参与开始尝试 */
+  const enqueueJob = useCallback(
+    (input: EnqueueJobInput): { ok: boolean; reason?: string } => {
+      const js = jobRef.current!;
+      const reason = validateJobInput(input, js.def);
+      if (reason) return { ok: false, reason };
+      js.enqueue(input);
+      js.stepNext();
+      syncJobs();
+      return { ok: true };
+    },
+    [syncJobs],
+  );
+
+  /** 推进到下一个事件时刻（单步） */
+  const jobStepNext = useCallback((): StepResult => {
+    const r = jobRef.current!.stepNext();
+    syncJobs();
+    return r;
+  }, [syncJobs]);
+
+  /** 连续推进到终态/停滞（“推进到终局”） */
+  const jobRunAll = useCallback(() => {
+    jobRef.current!.runToQuiescence();
+    syncJobs();
+  }, [syncJobs]);
+
+  /** 取消作业（立即在当前钟点按早保协议处理：还原代号输入、撤预约） */
+  const cancelJob = useCallback(
+    (jobNo: number) => {
+      jobRef.current!.cancelJob(jobNo);
+      syncJobs();
+    },
+    [syncJobs],
+  );
+
+  /** 清空作业队列并回到 t=0（不改变图定义与即时步运行态） */
+  const resetJobs = useCallback(() => {
+    const js = new JobScheduler(committed);
+    jobRef.current = js;
+    setJobSnap(js.snapshot());
+  }, [committed]);
 
   return {
     // 数据
@@ -324,6 +403,13 @@ export function useLab() {
     lastTouched,
     saveState,
     loaded,
+    // 时长作业队列
+    jobSnap,
+    enqueueJob,
+    jobStepNext,
+    jobRunAll,
+    cancelJob,
+    resetJobs,
     // 选择
     setSelection,
     // 编辑

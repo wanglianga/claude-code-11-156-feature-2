@@ -4,14 +4,20 @@ import { Inspector } from './Inspector';
 import { StepPanel } from './StepPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { BenchmarkPanel } from './BenchmarkPanel';
+import { JobQueuePanel } from './JobQueuePanel';
+import { PlaceResourcePanel } from './PlaceResourcePanel';
 import { useLab } from './useLab';
 import { EXAMPLES } from '../core/examples';
+import { getPlaceViews } from '../core/jobs';
+
+type RunView = 'jobs' | 'steps';
 
 export default function App() {
   const lab = useLab();
   const [connectMode, setConnectMode] = useState(false);
   const [publishMsg, setPublishMsg] = useState<string[] | null>(null);
   const [tab, setTab] = useState<'run' | 'bench'>('run');
+  const [runView, setRunView] = useState<RunView>('jobs');
 
   const enabledIds = useMemo(() => {
     const set = new Set<string>();
@@ -26,6 +32,29 @@ export default function App() {
   const selectedId = lab.selection?.id ?? null;
 
   const dirty = useMemo(() => JSON.stringify(lab.draft) !== JSON.stringify(lab.committed), [lab.draft, lab.committed]);
+
+  /* 时长作业队列 -> 画布紧凑账与计数 */
+  const jobPlaceViews = useMemo(() => getPlaceViews(lab.committed, lab.jobSnap), [lab.committed, lab.jobSnap]);
+  const jobHud = useMemo(() => {
+    const m: Record<string, { free: number; wip: number; res: number }> = {};
+    const marking: Record<string, number> = {};
+    for (const v of jobPlaceViews) {
+      m[v.place.id] = { free: v.freeCount, wip: v.wipCount, res: v.reservedTotal };
+      // 画布中心大数：库所内物理标记总数 = 自由 + 在制（预约是空槽，不是标记）
+      marking[v.place.id] = v.freeCount + v.wipCount;
+    }
+    return { hud: m, marking };
+  }, [jobPlaceViews]);
+  const jobTransitionInfo = useMemo(() => {
+    const m: Record<string, { working: number; waiting: number }> = {};
+    for (const j of lab.jobSnap.jobs) {
+      const cur = m[j.transitionId] ?? { working: 0, waiting: 0 };
+      if (j.status === 'working') cur.working += 1;
+      else if (j.status === 'waiting' || j.status === 'pending') cur.waiting += 1;
+      m[j.transitionId] = cur;
+    }
+    return m;
+  }, [lab.jobSnap.jobs]);
 
   // Delete / Backspace 删除被选节点（输入框聚焦时不触发）
   useEffect(() => {
@@ -46,7 +75,7 @@ export default function App() {
       <header className="topbar">
         <div>
           <h1>加权标记网实验室</h1>
-          <span className="subtitle">整数执行核心 · 原子并发步 · IndexedDB 实验存储（虚构资源规则，无真实业务语义）</span>
+          <span className="subtitle">整数执行核心 · 原子并发步 · 有时长作业队列（生成代号 + 早保协议）· IndexedDB 存储（虚构资源规则，无真实业务语义）</span>
         </div>
         <div className="topbar-right">
           <span className={`save-state save-${lab.saveState}`}>
@@ -62,7 +91,7 @@ export default function App() {
         <span className="tool-group">
           示例：
           {EXAMPLES.map((ex) => (
-            <button key={ex.key} className="btn small" onClick={() => { lab.loadExample(ex.build()); setConnectMode(false); }}>{ex.title}</button>
+            <button key={ex.key} className="btn small" onClick={() => { lab.loadExample(ex.build(), ex.seed); setConnectMode(false); }}>{ex.title}</button>
           ))}
         </span>
         <span className="tool-group">
@@ -100,28 +129,56 @@ export default function App() {
       </div>
 
       {tab === 'run' ? (
-        <div className="main-grid">
-          <div className="canvas-area">
-            <Canvas
-              def={lab.draft}
-              marking={lab.run.marking}
-              committedIds={committedIds}
-              enabledIds={enabledIds}
-              selectedId={selectedId}
-              touchedIds={touchedIds}
-              connectMode={connectMode}
-              onSelect={lab.setSelection}
-              onMove={lab.moveNode}
-              onConnect={lab.addArc}
-              onAddNode={lab.addNode}
-            />
+        <>
+          <div className="view-switch" role="tablist" aria-label="运行视图">
+            <button
+              className={`view-tab ${runView === 'jobs' ? 'active' : ''}`}
+              onClick={() => setRunView('jobs')}
+            >
+              时长作业队列（生成代号 · 早保协议）
+            </button>
+            <button
+              className={`view-tab ${runView === 'steps' ? 'active' : ''}`}
+              onClick={() => setRunView('steps')}
+            >
+              即时并发步（原子提交）
+            </button>
+            <span className="view-switch-hint small muted">
+              两个视图共用同一张图与草稿编辑；作业队列使用独立整数事件钟，不跟墙钟走。
+            </span>
           </div>
-          <aside className="side">
-            <Inspector lab={lab} />
-            <StepPanel lab={lab} />
-            <HistoryPanel lab={lab} />
-          </aside>
-        </div>
+          <div className="main-grid">
+            <div className="canvas-area">
+              <Canvas
+                def={lab.draft}
+                marking={runView === 'jobs' ? jobHud.marking : lab.run.marking}
+                committedIds={committedIds}
+                enabledIds={enabledIds}
+                selectedId={selectedId}
+                touchedIds={touchedIds}
+                connectMode={connectMode}
+                onSelect={lab.setSelection}
+                onMove={lab.moveNode}
+                onConnect={lab.addArc}
+                onAddNode={lab.addNode}
+                jobMode={runView === 'jobs'}
+                jobHud={jobHud.hud}
+                jobTransitionInfo={jobTransitionInfo}
+              />
+            </div>
+            <aside className="side">
+              <div className="view-pane" hidden={runView !== 'jobs'}>
+                <JobQueuePanel lab={lab} />
+                <PlaceResourcePanel lab={lab} />
+              </div>
+              <div className="view-pane" hidden={runView !== 'steps'}>
+                <Inspector lab={lab} />
+                <StepPanel lab={lab} />
+                <HistoryPanel lab={lab} />
+              </div>
+            </aside>
+          </div>
+        </>
       ) : (
         <div className="bench-area">
           <BenchmarkPanel />

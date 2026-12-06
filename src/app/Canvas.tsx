@@ -14,6 +14,11 @@ interface CanvasProps {
   onMove: (id: string, x: number, y: number) => void;
   onConnect: (source: string, target: string) => { ok: boolean; reason?: string };
   onAddNode: (kind: 'place' | 'transition', x: number, y: number) => void;
+  /** 时长作业队列视图：库所自由/在制/预约紧凑账 */
+  jobMode?: boolean;
+  jobHud?: Record<string, { free: number; wip: number; res: number }>;
+  /** 时长作业队列视图：变迁 -> 工作中/等待作业数 */
+  jobTransitionInfo?: Record<string, { working: number; waiting: number }>;
 }
 
 const PLACE_R = 28;
@@ -39,7 +44,7 @@ function borderPoint(n: NetNode, toward: { x: number; y: number }) {
 }
 
 export function Canvas(props: CanvasProps) {
-  const { def, marking, committedIds, enabledIds, selectedId, touchedIds, connectMode } = props;
+  const { def, marking, committedIds, enabledIds, selectedId, touchedIds, connectMode, jobMode, jobHud, jobTransitionInfo } = props;
   const svgRef = useRef<SVGSVGElement>(null);
   const [pendingSource, setPendingSource] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
@@ -171,36 +176,56 @@ export function Canvas(props: CanvasProps) {
           const isPending = pendingSource === n.id;
           const touched = n.kind === 'place' && touchedIds.has(n.id);
           const unpublished = !committedIds.has(n.id);
-          if (n.kind === 'place') return (
-            <g
-              key={n.id}
-              className={`node place ${isSel ? 'selected' : ''} ${isPending ? 'pending' : ''} ${touched ? 'touched' : ''}`}
-              transform={`translate(${n.x}, ${n.y})`}
-              onPointerDown={(e) => handleNodePointerDown(e, n)}
-              onClick={() => handleNodeClick(n)}
-            >
-              <circle r={PLACE_R} />
-              <text className="node-label" y={-PLACE_R - 8} textAnchor="middle">{n.label}</text>
-              <text className="marking-text" textAnchor="middle" dominantBaseline="central">
-                {marking[n.id] ?? 0}/{n.capacity}
-              </text>
-              {unpublished && <text className="badge" y={PLACE_R + 16} textAnchor="middle">未发布</text>}
-            </g>
-          );
+          if (n.kind === 'place') {
+            const hud = jobMode ? jobHud?.[n.id] : undefined;
+            return (
+              <g
+                key={n.id}
+                className={`node place ${isSel ? 'selected' : ''} ${isPending ? 'pending' : ''} ${touched ? 'touched' : ''}`}
+                transform={`translate(${n.x}, ${n.y})`}
+                onPointerDown={(e) => handleNodePointerDown(e, n)}
+                onClick={() => handleNodeClick(n)}
+              >
+                <circle r={PLACE_R} />
+                <text className="node-label" y={-PLACE_R - 8} textAnchor="middle">{n.label}</text>
+                <text className="marking-text" textAnchor="middle" dominantBaseline="central">
+                  {marking[n.id] ?? 0}/{n.capacity}
+                </text>
+                {hud && (
+                  <text className="job-hud-text" y={16} textAnchor="middle">
+                    {`F${hud.free} W${hud.wip} R${hud.res}`}
+                    <title>{`自由 ${hud.free} · 在制 ${hud.wip} · 预约 ${hud.res}`}</title>
+                  </text>
+                )}
+                {unpublished && <text className="badge" y={PLACE_R + 16} textAnchor="middle">未发布</text>}
+              </g>
+            );
+          }
           const t = n as TransitionNode;
           const enabled = enabledIds.has(t.id);
+          const jt = jobMode ? jobTransitionInfo?.[t.id] : undefined;
+          const jobWorking = jobMode && (jt?.working ?? 0) > 0;
+          const transState = unpublished
+            ? '未发布'
+            : jobMode
+              ? jt && jt.working > 0
+                ? `作业中 ×${jt.working}`
+                : jt && jt.waiting > 0
+                  ? `排队 ×${jt.waiting}`
+                  : '无作业'
+              : enabled ? '可发射' : '不可发射';
           return (
             <g
               key={n.id}
-              className={`node transition ${isSel ? 'selected' : ''} ${isPending ? 'pending' : ''} ${enabled ? 'enabled' : 'disabled'}`}
+              className={`node transition ${isSel ? 'selected' : ''} ${isPending ? 'pending' : ''} ${jobWorking ? 'job-working' : enabled ? 'enabled' : 'disabled'}`}
               transform={`translate(${n.x}, ${n.y})`}
               onPointerDown={(e) => handleNodePointerDown(e, n)}
               onClick={() => handleNodeClick(n)}
             >
               <rect x={-T_W / 2} y={-T_H / 2} width={T_W} height={T_H} rx="4" />
               <text className="node-label" y={-T_H / 2 - 8} textAnchor="middle">{n.label}</text>
-              <text className="trans-state" y={T_H / 2 + 16} textAnchor="middle">
-                {unpublished ? '未发布' : enabled ? '可发射' : '不可发射'}
+              <text className={`trans-state ${jobWorking ? 'trans-job-work' : ''}`} y={T_H / 2 + 16} textAnchor="middle">
+                {transState}
               </text>
             </g>
           );
